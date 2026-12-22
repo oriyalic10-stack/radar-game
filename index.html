@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#f3f1ff">
+<title>מחבואים</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%229%22 fill=%22%236246ea%22/%3E%3Ccircle cx=%2216%22 cy=%2216%22 r=%229%22 fill=%22none%22 stroke=%22%23fff%22 stroke-width=%222.2%22 opacity=%22.85%22/%3E%3Ccircle cx=%2216%22 cy=%2216%22 r=%224.5%22 fill=%22none%22 stroke=%22%23fff%22 stroke-width=%222%22 opacity=%22.6%22/%3E%3Ccircle cx=%2221.5%22 cy=%2211%22 r=%222.6%22 fill=%22%23ff6b5a%22/%3E%3C/svg%3E">
+<link rel="preload" href="fonts/rubik-hebrew.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+<link rel="stylesheet" href="style.css">
+<script src="vendor/leaflet/leaflet.js" defer></script>
+<script src="a11y.js"></script>
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<div class="bg" aria-hidden="true"><span></span><span></span><span></span></div>
+
+<main id="app">
+  <p id="boot" class="center muted">טוען…</p>
+
+  <!-- מסך פתיחה -->
+  <section id="s-home" hidden>
+    <header class="hero">
+      <div class="radar" aria-hidden="true">
+        <svg viewBox="0 0 120 120">
+          <defs>
+            <linearGradient id="sweep" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0" stop-color="#fff" stop-opacity="0"/>
+              <stop offset="1" stop-color="#fff" stop-opacity=".55"/>
+            </linearGradient>
+          </defs>
+          <circle cx="60" cy="60" r="56" class="r-bg"/>
+          <circle cx="60" cy="60" r="42" class="r-ring"/>
+          <circle cx="60" cy="60" r="27" class="r-ring"/>
+          <circle cx="60" cy="60" r="12" class="r-ring"/>
+          <g class="r-sweep"><path d="M60 60 L60 4 A56 56 0 0 1 108.5 32 Z" fill="url(#sweep)"/></g>
+          <circle cx="82" cy="38" r="5" class="r-dot d1"/>
+          <circle cx="40" cy="78" r="4" class="r-dot d2"/>
+          <circle cx="60" cy="60" r="4" fill="#fff"/>
+        </svg>
+      </div>
+      <h1 class="logo">מחבואים</h1>
+      <p class="tag">מתחבאים בשכונה. הציידים רואים אתכם רק כל 5 דקות.</p>
+    </header>
+
+    <div class="card">
+      <div class="me-row">
+        <button type="button" id="photo-btn" class="avatar avatar-lg" aria-label="בחירת תמונה, לא חובה">
+          <span id="photo-initial" aria-hidden="true">+</span>
+          <img id="photo-img" alt="" hidden>
+        </button>
+        <div class="grow">
+          <label for="name">איך קוראים לך?</label>
+          <input id="name" maxlength="20" autocomplete="given-name" placeholder="שם פרטי">
+        </div>
+      </div>
+      <input type="file" id="photo-file" accept="image/*" hidden>
+      <p class="hint">אפשר להוסיף תמונה. בלי תמונה תופיע האות הראשונה של השם.
+        <button type="button" id="photo-clear" class="link" hidden>הסרת התמונה</button></p>
+    </div>
+
+    <button id="create" class="btn primary">יצירת משחק חדש</button>
+    <div class="or"><span>או הצטרפות למשחק</span></div>
+    <div class="join-row">
+      <label for="code" class="sr">קוד משחק</label>
+      <input id="code" maxlength="6" placeholder="קוד משחק" autocapitalize="characters" autocomplete="off" spellcheck="false" dir="ltr">
+      <button id="join" class="btn secondary">הצטרפות</button>
+    </div>
+    <p id="home-err" class="err" role="alert"></p>
+
+    <details class="rules card">
+      <summary>איך משחקים?</summary>
+      <ol>
+        <li><b>מתחבאים.</b> בהתחלה יש למתחבאים זמן להתחבא, בדרך כלל 5 דקות.</li>
+        <li><b>מי רואה את מי.</b> המתחבאים רואים את הציידים כל הזמן. הציידים רואים את המתחבאים רק בחשיפות, בדרך כלל כל 5 דקות.</li>
+        <li><b>תופסים.</b> תפיסה היא נגיעה. מי שנתפס לוחץ "נתפסתי" והופך לצייד.</li>
+        <li><b>האזור קטן.</b> מדי פעם האזור מצטמצם: לכיוון המרכז, לכיוון נקודה, או לאזור סופי. מי שיוצא ממנו מקבל אזהרה וזמן לחזור. יש מרווח קטן מעבר לקו, כי ה-GPS לא תמיד מדויק.</li>
+        <li><b>מי מנצח.</b> הציידים מנצחים אם כולם נתפסו. המתחבאים מנצחים אם הזמן נגמר.</li>
+      </ol>
+      <p class="hint">את כל הזמנים והחוקים האלה קובע מי שיוצר את המשחק, בהגדרות שבלובי.</p>
+      <p class="note">בזמן המשחק השאירו את האתר פתוח והמסך דולק, והתחילו עם סוללה טעונה. כשהמסך כבוי, המיקום לא מתעדכן. בסוף המשחק כל המידע נמחק.</p>
+    </details>
+
+    <nav class="foot" aria-label="מידע">
+      <a href="privacy/">מדיניות פרטיות</a>
+      <a href="terms/">תנאי שימוש</a>
+      <a href="accessibility/">הצהרת נגישות</a>
+      <button type="button" data-a11y-open>תפריט נגישות</button>
+    </nav>
+  </section>
+
+  <!-- לובי -->
+  <section id="s-lobby" hidden>
+    <div class="code-box">
+      <span>קוד המשחק</span>
+      <strong id="l-code" dir="ltr"></strong>
+      <button id="share" class="btn light small">שיתוף הקישור</button>
+    </div>
+
+    <label class="check card"><input type="checkbox" id="wants"> <span>אני רוצה להיות צייד</span></label>
+
+    <h2>שחקנים <span id="l-count" class="muted"></span></h2>
+    <ul id="l-players" class="players"></ul>
+
+    <div class="card zone-card">
+      <div class="zone-head">
+        <h2>אזור המשחק</h2>
+        <span id="z-area" class="muted"></span>
+      </div>
+      <div id="l-map" class="mini-map" hidden></div>
+      <p id="z-empty" class="hint"></p>
+      <div class="zone-actions">
+        <button id="z-edit" class="btn secondary small" hidden>סימון האזור</button>
+        <button id="z-focus" class="btn secondary small" hidden>סימון נקודת יעד</button>
+        <button id="z-final" class="btn secondary small" hidden>סימון אזור סופי</button>
+        <button id="z-me" class="btn ghost small">הצגת המיקום שלי</button>
+      </div>
+      <p id="z-me-msg" class="hint" role="status"></p>
+    </div>
+
+    <div id="l-settings" class="card"></div>
+
+    <button id="start" class="btn primary" hidden>התחלת המשחק</button>
+    <p id="l-wait" class="wait" hidden><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span> מחכים שמי שיצר את המשחק יתחיל</p>
+    <p id="lobby-err" class="err" role="alert"></p>
+    <button class="btn ghost leave">יציאה מהמשחק</button>
+  </section>
+
+  <!-- עורך האזור -->
+  <section id="s-zone" class="zone-editor" hidden>
+    <div class="ze-top">
+      <h2 id="ze-title">סימון אזור המשחק</h2>
+      <p id="ze-help" class="ze-help">הקישו על המפה כדי לסמן פינות, לפי הסדר מסביב. גררו פינה כדי להזיז אותה. גררו נקודה קטנה שבאמצע קו כדי להוסיף שם פינה ולעקוב אחרי עיקול. הקשה על פינה בוחרת אותה למחיקה.</p>
+      <p id="ze-status" class="ze-status" role="status"></p>
+    </div>
+    <div class="ze-map-wrap">
+      <div id="ze-map" class="ze-map" aria-label="מפה לסימון האזור"></div>
+      <span class="ze-cross" aria-hidden="true"></span>
+    </div>
+    <div class="ze-bar">
+      <button id="ze-add" class="btn secondary small">הוספת פינה כאן</button>
+      <button id="ze-undo" class="btn secondary small">ביטול פינה</button>
+      <button id="ze-clear" class="btn secondary small">ניקוי</button>
+      <button id="ze-locate" class="btn secondary small">המיקום שלי</button>
+    </div>
+    <div class="ze-bar ze-bottom">
+      <button id="ze-cancel" class="btn ghost">ביטול</button>
+      <button id="ze-save" class="btn primary">שמירת האזור</button>
+    </div>
+  </section>
+
+  <!-- תפקיד -->
+  <section id="s-role" hidden>
+    <div class="role-card">
+      <div class="role-icon" aria-hidden="true">
+        <svg class="i-seeker" viewBox="0 0 48 48"><circle cx="21" cy="21" r="12" fill="none" stroke="currentColor" stroke-width="4.5"/><path d="M30 30 L41 41" stroke="currentColor" stroke-width="5" stroke-linecap="round"/></svg>
+        <svg class="i-hider" viewBox="0 0 48 48"><path d="M6 24c4.5-7 10.5-11 18-11s13.5 4 18 11c-4.5 7-10.5 11-18 11S10.5 31 6 24Z" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="24" cy="24" r="5" fill="currentColor"/><path d="M9 41 L39 7" stroke="currentColor" stroke-width="4.5" stroke-linecap="round"/></svg>
+      </div>
+      <p class="role-label">התפקיד שלך</p>
+      <h1 id="r-role" class="role"></h1>
+      <p id="r-desc"></p>
+    </div>
+    <button id="r-go" class="btn primary">יאללה, למשחק</button>
+  </section>
+
+  <!-- משחק -->
+  <section id="s-game" class="game" hidden>
+    <div class="g-top">
+      <span id="g-role" class="g-role"></span>
+      <div class="g-main">
+        <span id="g-label"></span>
+        <strong id="g-timer" aria-live="off"></strong>
+      </div>
+      <button id="g-menu" class="g-icon" aria-label="שחקנים והגדרות" aria-expanded="false" aria-controls="g-sheet">
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+      </button>
+    </div>
+    <div class="g-stats">
+      <span id="g-left"></span>
+      <span id="g-shrink"></span>
+      <span id="g-end"></span>
+    </div>
+    <div class="g-map-wrap">
+      <div id="g-map" class="g-map" aria-label="מפת המשחק"></div>
+      <div id="g-hide" class="g-hide" hidden><p id="g-hide-text"></p></div>
+      <p id="g-gps" class="g-gps" role="status" hidden></p>
+      <div id="g-banner" class="g-banner" role="status" aria-live="assertive" hidden></div>
+    </div>
+    <div class="g-bottom">
+      <button id="g-center" class="btn secondary">המיקום שלי</button>
+      <button id="g-caught" class="btn caught">נתפסתי</button>
+    </div>
+
+    <div id="g-out" class="g-out" role="alert" hidden>
+      <strong>אתם מחוץ לאזור!</strong>
+      <p id="g-out-dist"></p>
+      <span id="g-out-timer" class="g-out-timer"></span>
+      <p id="g-out-text"></p>
+    </div>
+
+    <div id="g-sheet" class="g-sheet" hidden>
+      <div class="g-sheet-head">
+        <h2>שחקנים</h2>
+        <button id="g-sheet-close" class="a11y-close" aria-label="סגירה"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" aria-hidden="true"><path d="M5 5l14 14M19 5L5 19"/></svg></button>
+      </div>
+      <ul id="g-players" class="players compact"></ul>
+      <label class="check"><input type="checkbox" id="g-mute"> <span>בלי צלילים</span></label>
+      <p class="hint">השאירו את האתר פתוח והמסך דולק. כשהמסך כבוי, המיקום לא מתעדכן.</p>
+      <button class="btn ghost leave">יציאה מהמשחק</button>
+    </div>
+  </section>
+
+  <!-- סוף משחק -->
+  <section id="s-end" hidden>
+    <div id="e-card" class="role-card end-card">
+      <p class="role-label">המשחק נגמר</p>
+      <h1 id="e-title" class="role"></h1>
+      <p id="e-sub"></p>
+    </div>
+    <div class="card">
+      <h2>סיכום</h2>
+      <ul id="e-list" class="players compact"></ul>
+    </div>
+    <p id="e-del" class="hint center">המיקום והפרטים שלך נמחקים מהשרת בעוד כמה שניות.</p>
+    <button id="e-home" class="btn primary">חזרה להתחלה</button>
+  </section>
+
+  <!-- הודעה -->
+  <section id="s-msg" hidden>
+    <div class="card center">
+      <h2 id="m-text"></h2>
+    </div>
+    <button id="m-home" class="btn primary">חזרה להתחלה</button>
+  </section>
+</main>
+<p id="live" class="sr" aria-live="polite"></p>
+</body>
+</html>

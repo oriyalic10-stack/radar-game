@@ -1,0 +1,105 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "games": {
+      "$code": {
+        ".read": "auth != null",
+        ".write": "auth != null && ((!data.exists() && newData.child('hostUid').val() === auth.uid && newData.child('status').val() === 'lobby') || (data.exists() && !newData.exists() && (data.child('hostUid').val() === auth.uid || !data.child('players').exists() || data.child('createdAt').val() < now - 21600000 || (data.child('startedAt').isNumber() && data.child('startedAt').val() + (data.child('settings').child('hideMin').val() + data.child('settings').child('durationMin').val()) * 60000 < now - 600000))))",
+        ".validate": "$code.matches(/^[A-HJ-NP-Z2-9]{6}$/) && newData.hasChildren(['hostUid', 'status', 'createdAt', 'settings'])",
+
+        "hostUid": {
+          ".validate": "newData.isString() && ((!data.exists() && newData.val() === auth.uid) || newData.val() === data.val())"
+        },
+        "createdAt": {
+          ".validate": "newData.isNumber() && ((!data.exists() && newData.val() === now) || newData.val() === data.val())"
+        },
+        "status": {
+          ".write": "auth != null && data.parent().child('hostUid').val() === auth.uid",
+          ".validate": "newData.isString() && newData.val().matches(/^(lobby|hiding|playing|ended)$/) && (newData.val() === 'lobby' || newData.parent().child('zone').child('pts').child('2').exists())"
+        },
+        "startedAt": {
+          ".write": "auth != null && data.parent().child('hostUid').val() === auth.uid",
+          ".validate": "newData.isNumber() && newData.val() === now"
+        },
+        "settings": {
+          ".write": "auth != null && data.parent().child('hostUid').val() === auth.uid && data.parent().child('status').val() === 'lobby'",
+          "durationMin":    { ".validate": "newData.isNumber() && newData.val() >= 5 && newData.val() <= 240" },
+          "seekers":        { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 50" },
+          "hideMin":        { ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 30" },
+          "revealEveryMin": { ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 30" },
+          "shrinkMode":     { ".validate": "newData.isString() && newData.val().matches(/^(center|point|final|none)$/)" },
+          "shrinkPct":      { ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 90" },
+          "shrinkEveryMin": { ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 120" },
+          "minPct":         { ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 100" },
+          "outSec":         { ".validate": "newData.isNumber() && newData.val() >= 10 && newData.val() <= 600" },
+          "outAction":      { ".validate": "newData.isString() && newData.val().matches(/^(seeker|reveal|warn)$/)" },
+          "marginM":        { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 200" },
+          "$other":         { ".validate": false }
+        },
+        "zone": {
+          ".write": "auth != null && data.parent().child('hostUid').val() === auth.uid && data.parent().child('status').val() === 'lobby'",
+          ".validate": "newData.hasChildren(['pts']) && newData.child('pts').child('2').exists()",
+          "focus": {
+            ".validate": "newData.hasChildren(['lat', 'lng'])",
+            "lat": { ".validate": "newData.isNumber() && newData.val() >= -90 && newData.val() <= 90" },
+            "lng": { ".validate": "newData.isNumber() && newData.val() >= -180 && newData.val() <= 180" },
+            "$other": { ".validate": false }
+          },
+          "final": {
+            ".validate": "newData.hasChildren(['pts']) && newData.child('pts').child('2').exists()",
+            "pts": {
+              "$i": {
+                ".validate": "$i.matches(/^[0-9]{1,2}$/) && newData.hasChildren(['lat', 'lng'])",
+                "lat": { ".validate": "newData.isNumber() && newData.val() >= -90 && newData.val() <= 90" },
+                "lng": { ".validate": "newData.isNumber() && newData.val() >= -180 && newData.val() <= 180" },
+                "$other": { ".validate": false }
+              }
+            },
+            "$other": { ".validate": false }
+          },
+          "pts": {
+            "$i": {
+              ".validate": "$i.matches(/^[0-9]{1,2}$/) && newData.hasChildren(['lat', 'lng'])",
+              "lat": { ".validate": "newData.isNumber() && newData.val() >= -90 && newData.val() <= 90" },
+              "lng": { ".validate": "newData.isNumber() && newData.val() >= -180 && newData.val() <= 180" },
+              "$other": { ".validate": false }
+            }
+          },
+          "$other": { ".validate": false }
+        },
+        "locs": {
+          "$uid": {
+            ".write": "auth != null && auth.uid === $uid && root.child('games').child($code).child('players').child($uid).exists() && root.child('games').child($code).child('status').val() !== 'lobby'",
+            ".validate": "newData.hasChildren(['lat', 'lng', 't'])",
+            "lat":  { ".validate": "newData.isNumber() && newData.val() >= -90 && newData.val() <= 90" },
+            "lng":  { ".validate": "newData.isNumber() && newData.val() >= -180 && newData.val() <= 180" },
+            "acc":  { ".validate": "newData.isNumber() && newData.val() >= 0" },
+            "t":    { ".validate": "newData.isNumber()" },
+            "live": { ".validate": "newData.isBoolean()" },
+            "$other": { ".validate": false }
+          }
+        },
+        "players": {
+          "$uid": {
+            ".write": "auth != null && auth.uid === $uid && (data.exists() || root.child('games').child($code).child('status').val() === 'lobby')",
+            ".validate": "newData.hasChildren(['name', 'joinedAt'])",
+            "name":     { ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 20" },
+            "photo":    { ".validate": "newData.isString() && newData.val().length <= 20000 && newData.val().beginsWith('data:image/jpeg;base64,')" },
+            "wants":    { ".validate": "newData.isBoolean()" },
+            "joinedAt": { ".validate": "newData.isNumber()" },
+            "seen":     { ".validate": "newData.isNumber()" },
+            "caughtAt": { ".validate": "newData.isNumber()" },
+            "how":      { ".validate": "newData.isString() && newData.val().matches(/^(caught|out)$/)" },
+            "role": {
+              ".write": "auth != null && root.child('games').child($code).child('hostUid').val() === auth.uid",
+              ".validate": "newData.isString() && newData.val().matches(/^(seeker|hider)$/) && (root.child('games').child($code).child('hostUid').val() === auth.uid || newData.val() === 'seeker' || newData.val() === data.val())"
+            },
+            "$other": { ".validate": false }
+          }
+        },
+        "$other": { ".validate": false }
+      }
+    }
+  }
+}
