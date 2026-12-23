@@ -1,0 +1,25 @@
+name: Delete expired games
+
+on:
+  schedule:
+    - cron: '17 * * * *'   # כל שעה
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-save --no-audit --no-fund google-auth-library@9
+      - run: node .github/cleanup.mjs
+        env:
+          SA_KEY: ${{ secrets.FIREBASE_CLEANUP_KEY }}
