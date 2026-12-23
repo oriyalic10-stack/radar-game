@@ -611,3 +611,46 @@ html.a11y-contrast .kick { background: #fff; color: #000; border: 1.5px solid #0
 html.a11y-contrast .locked-note { background: #fff; color: #000; border: 1.5px solid #000; }
 /* הכפתורים של המפה (זום) נשארים מתחת לחלוניות ולהודעות של המשחק */
 #g-map { isolation: isolate; }
+
+/* החץ של כיוון ההליכה */
+.me-wrap { position: relative; width: 44px; height: 44px; display: grid; place-items: center; }
+.me-wrap .me-dot { position: relative; z-index: 1; }
+.me-arrow {
+  position: absolute; inset: 0; display: none; transition: transform .4s ease;
+}
+.me-arrow::before {
+  content: ''; position: absolute; left: 50%; top: 0; transform: translateX(-50%);
+  border-left: 9px solid transparent; border-right: 9px solid transparent; border-bottom: 16px solid #1c7ed6;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .35));
+}
+.me-wrap.has-dir .me-arrow { display: block; }
+.me-wrap.still .me-arrow { opacity: .35; }
+
+/* חשיפת עיגול */
+.pm.area .pm-av { opacity: .8; }
+
+/* הגדרות: מצב משחק, מתקדמות, מה שונה, אזהרות */
+.st-adv { margin-top: 12px; border-top: 1px solid var(--soft); padding-top: 8px; }
+.st-adv > summary {
+  cursor: pointer; font-weight: 700; color: var(--primary); padding: 8px 0; min-height: 44px;
+  display: flex; align-items: center;
+}
+.st-adv > summary:focus-visible { outline: 3px solid var(--primary); outline-offset: 2px; border-radius: 8px; }
+.field.changed > label > span:first-child { font-weight: 700; }
+.changed-mark { margin-inline-start: 6px; font-size: .72rem; vertical-align: middle; }
+.st-list .changed { font-weight: 700; color: var(--primary); }
+.st-mode { font-weight: 700; margin: 0 0 8px; }
+.st-warn {
+  list-style: none; margin: 12px 0 0; padding: 10px 12px; border-radius: 12px;
+  background: #fff4e0; color: #7a4100; display: flex; flex-direction: column; gap: 6px;
+}
+.st-warn li::before { content: '⚠ '; }
+html.a11y-night .st-warn { background: #3a2a10; color: #ffd48a; }
+html.a11y-night .st-list .changed { color: #c9bcff; }
+html.a11y-contrast .st-warn { background: #fff; color: #000; border: 1.5px solid #000; }
+/* רשימת ההגדרות לשחקנים: שם ההגדרה ומתחתיו הערך, כדי ששמות ארוכים לא יידחסו */
+.st-list { grid-template-columns: 1fr; gap: 2px; }
+.st-list dd { text-align: start; margin-bottom: 10px; }
+.st-list dt.changed { color: var(--primary); }
+/* חשיפת עיגול: בלי תמונה באמצע, כדי שלא ייראה כמו מיקום מדויק */
+.pm.area .pm-av { display: none; }

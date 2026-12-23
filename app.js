@@ -35,6 +35,7 @@ const DEFAULTS = {
   shrinkMode: 'center', shrinkEveryMin: 10, shrinkPct: 25, minPct: 10,
   outSec: 60, outAction: 'seeker', marginM: 20,
   seekerView: 'always', caughtAction: 'seeker', warnSec: 30, finaleMin: 5,
+  revealType: 'point', circleM: 100, revealLiveSec: 0, revealSplit: 'none', splitSec: 30,
 };
 
 /* ---------- מצב ---------- */
@@ -256,7 +257,11 @@ function stopListening() {
 
 /* ---------- עדכון מהשרת ---------- */
 function onGame(g) {
-  if (S.ended) return; // במסך הסיום לא מגיבים יותר לשינויים, גם לא למחיקה של המשחק
+  if (S.ended) {
+    // במסך הסיום לא מגיבים יותר לשינויים, חוץ מהזמנה לסיבוב הבא
+    if (g && g.next && g.hostUid !== S.uid) { S.next = g.next; $('#e-next').hidden = false; }
+    return;
+  }
   if (!g) { leaveLocal('המשחק בוטל או הסתיים.'); return; }
   S.game = g;
   const me = g.players && g.players[S.uid];
@@ -342,6 +347,10 @@ function showEnd(result, g) {
     li.append(name, b);
     return li;
   }));
+  // עוד סיבוב: האזור וההגדרות נשמרים רק בזיכרון של הטלפון של מי שיצר את המשחק, עד שעוזבים את המסך
+  S.last = host0(g) ? { settings: settingsOf(g), zone: g.zone || null } : null;
+  $('#e-again').hidden = !S.last;
+  $('#e-next').hidden = true;
   show('s-end');
 
   // 20 שניות אחרי הסוף כל טלפון מוחק את עצמו. ההמתנה היא כדי שכל הטלפונים יספיקו לראות מי ניצח.
@@ -358,6 +367,41 @@ function showEnd(result, g) {
     } catch { /* המשחק כבר נמחק */ }
     $('#e-del').textContent = 'המיקום והפרטים שלך נמחקו מהשרת.';
   }, 20000);
+}
+
+const host0 = (g) => g && g.hostUid === S.uid;
+
+async function againGame() {
+  const last = S.last;
+  const old = S.code;
+  if (!last) return;
+  $('#e-again').disabled = true;
+  try {
+    let code = null;
+    for (let i = 0; i < 5 && !code; i++) {
+      const c = newCode();
+      if (!(await get(gameRef(c))).exists()) code = c;
+    }
+    if (!code) throw new Error('no code');
+    const game = { hostUid: S.uid, status: 'lobby', createdAt: serverTimestamp(), settings: last.settings };
+    if (last.zone) game.zone = last.zone;
+    await set(gameRef(code), game);
+    await set(ref(db, `games/${old}/next`), code).catch(() => {}); // השחקנים שעוד במסך הסיום יקבלו הזמנה
+    leaveLocal(null);
+    await enter(code);
+  } catch (e) {
+    console.error(e);
+    $('#e-del').textContent = 'לא הצלחתי לפתוח סיבוב חדש. בדקו את החיבור ונסו שוב.';
+  } finally {
+    $('#e-again').disabled = false;
+  }
+}
+
+async function joinNext() {
+  const code = S.next;
+  if (!code) return;
+  leaveLocal(null);
+  try { await enter(code); } catch (e) { console.error(e); $('#home-err').textContent = 'לא הצלחתי להצטרף לסיבוב החדש.'; }
 }
 
 /* ---------- לובי ---------- */
@@ -600,6 +644,9 @@ function badge(text, hot = false) {
 /* ---------- הגדרות ---------- */
 // לכל הגדרה: אפשרויות מהירות, ו"אחר…" שפותח שדה למספר מדויק (אם יש custom)
 const shrinks = (st) => st.shrinkMode === 'center' || st.shrinkMode === 'point';
+const longReveal = (st) => st.revealLiveSec > 0;
+const split = (st) => longReveal(st) && st.revealSplit !== 'none';
+const usesCircle = (st) => st.revealType === 'circle' || split(st);
 const SETTING_GROUPS = [
   { title: 'זמנים', fields: [
     { key: 'durationMin', label: 'משך המשחק, אחרי ההתחבאות', opts: [30, 45, 60, 90], unit: 'דקות', custom: [5, 240] },
@@ -611,8 +658,15 @@ const SETTING_GROUPS = [
     { key: 'seekerView', label: 'המתחבאים רואים את הציידים', opts: [['always', 'כל הזמן'], ['reveal', 'רק בחשיפות'], ['never', 'אף פעם']] },
     { key: 'caughtAction', label: 'מי שנתפס', opts: [['seeker', 'הופך לצייד'], ['out', 'יוצא מהמשחק וצופה']] },
   ] },
-  { title: 'חשיפות וסוף המשחק', fields: [
+  { title: 'חשיפות', fields: [
+    { key: 'revealLiveSec', label: 'כמה זמן נמשכת חשיפה', opts: [[0, 'רגע אחד (מיקום אחד)'], [30, '30 שניות, בזמן אמת'], [60, 'דקה, בזמן אמת'], [120, '2 דקות, בזמן אמת']], unit: 'שניות, בזמן אמת', custom: [10, 600] },
+    { key: 'revealType', label: 'מה הציידים רואים בחשיפה', opts: [['point', 'נקודה מדויקת'], ['circle', 'עיגול שהמתחבא נמצא בתוכו']], show: (st) => !split(st) },
+    { key: 'revealSplit', label: 'לחלק את החשיפה לשני חלקים', opts: [['none', 'לא, כל החשיפה אותו דבר'], ['circleFirst', 'קודם עיגול, ואחר כך נקודה מדויקת'], ['pointFirst', 'קודם נקודה מדויקת, ואחר כך עיגול']], show: longReveal },
+    { key: 'splitSec', label: 'אורך החלק הראשון', opts: [[15, '15 שניות'], [30, '30 שניות'], [60, 'דקה']], unit: 'שניות', custom: [5, 600], show: split },
+    { key: 'circleM', label: 'גודל העיגול (מהמרכז לקצה)', opts: [[50, '50 מטר'], [100, '100 מטר'], [200, '200 מטר']], unit: 'מטר', custom: [20, 1000], show: usesCircle },
     { key: 'warnSec', label: 'אזהרה לפני חשיפה', opts: [[0, 'בלי אזהרה'], [15, '15 שניות לפני'], [30, '30 שניות לפני'], [60, 'דקה לפני']], unit: 'שניות לפני', custom: [5, 300] },
+  ] },
+  { title: 'סוף המשחק', fields: [
     { key: 'finaleMin', label: 'סוף דרמטי: בדקות האחרונות כולם רואים את כולם כל הזמן', opts: [[0, 'בלי סוף דרמטי'], [3, '3 דקות אחרונות'], [5, '5 דקות אחרונות'], [10, '10 דקות אחרונות']], unit: 'דקות אחרונות', custom: [1, 60] },
   ] },
   { title: 'הצטמצמות האזור', fields: [
@@ -628,15 +682,52 @@ const SETTING_GROUPS = [
   ] },
 ];
 const FIELDS = SETTING_GROUPS.flatMap((g) => g.fields);
+const ONE = { 'דקות': 'דקה אחת', 'ציידים': 'צייד אחד', 'דקות אחרונות': 'הדקה האחרונה', 'שניות': 'שנייה אחת', 'מטר': 'מטר אחד' };
 const optList = (f) => f.opts.map((o) => (Array.isArray(o) ? o : [o, o === 1 && ONE[f.unit] ? ONE[f.unit] : `${o} ${f.unit}`]));
 const isNum = (f) => typeof DEFAULTS[f.key] === 'number';
 
-const ONE = { 'דקות': 'דקה אחת', 'ציידים': 'צייד אחד', 'דקות אחרונות': 'הדקה האחרונה', 'שניות': 'שנייה אחת', 'מטר': 'מטר אחד' };
 function valueText(f, v) {
   const hit = optList(f).find(([x]) => String(x) === String(v));
   if (hit) return hit[1];
   if (Number(v) === 1 && ONE[f.unit]) return ONE[f.unit];
   return `${v} ${f.unit || ''}`.trim();
+}
+
+/* ---------- מצבי משחק מוכנים ---------- */
+// מספר הציידים והמרווח של ה-GPS תלויים בקבוצה ובמקום, אז מצב משחק לא משנה אותם
+const KEEP = ['seekers', 'marginM'];
+const PRESETS = [
+  { id: 'regular', name: 'רגיל', desc: 'המשחק המאוזן, מתאים לרוב הפעמים.', s: {} },
+  { id: 'quick', name: 'מהיר', desc: 'משחק קצר של 20 דקות, עם חשיפות תכופות ואזור שקטן מהר.', s: { durationMin: 20, hideMin: 3, revealEveryMin: 3, shrinkEveryMin: 5, finaleMin: 3, warnSec: 15 } },
+  { id: 'hard', name: 'קשה למתחבאים', desc: 'חשיפה כל 3 דקות שנמשכת 30 שניות בזמן אמת, והמתחבאים רואים את הציידים רק בחשיפות.', s: { revealEveryMin: 3, revealLiveSec: 30, seekerView: 'reveal', finaleMin: 10 } },
+  { id: 'sneaky', name: 'קשה לציידים', desc: 'בחשיפה הציידים רואים רק עיגול שהמתחבא נמצא בתוכו, לא נקודה מדויקת.', s: { revealType: 'circle', circleM: 100, finaleMin: 3 } },
+];
+const presetValues = (p, st) => {
+  const v = { ...DEFAULTS, ...p.s };
+  for (const k of KEEP) v[k] = st[k];
+  return v;
+};
+function currentPreset(st) {
+  return PRESETS.find((p) => {
+    const v = presetValues(p, st);
+    return Object.keys(DEFAULTS).every((k) => String(v[k]) === String(st[k]));
+  }) || null;
+}
+const changed = (st, key) => String(st[key]) !== String(DEFAULTS[key]);
+
+/** שילובים של הגדרות שעלולים להרוס את המשחק. מוצג לכולם בלובי. */
+function settingWarnings(st, zone) {
+  const w = [];
+  const every = mins(st.revealEveryMin);
+  if (st.revealEveryMin >= st.durationMin) w.push('החשיפה הראשונה מגיעה רק אחרי סוף המשחק, אז לא תהיה אף חשיפה.');
+  if (st.shrinkMode === 'none' && st.revealEveryMin >= 10) w.push(`בלי הצטמצמות ועם חשיפה רק כל ${every}, יהיה לציידים קשה למצוא. המשחק עלול להיות ארוך ומשעמם.`);
+  if (st.shrinkMode !== 'none' && stageCount(st) === 0) w.push('הזמן עד שהאזור קטן ארוך מכל המשחק, אז הוא לא יקטן אף פעם.');
+  if (longReveal(st) && st.revealLiveSec >= st.revealEveryMin * 60) w.push('החשיפה ארוכה כמו הזמן שבין חשיפות, אז הציידים יראו את המתחבאים כל הזמן.');
+  if (split(st) && st.splitSec >= st.revealLiveSec) w.push('החלק הראשון של החשיפה ארוך כמו כל החשיפה, אז החלק השני לא יקרה.');
+  if (st.warnSec > 0 && st.warnSec >= st.revealEveryMin * 60) w.push('האזהרה לפני חשיפה ארוכה יותר מהזמן שבין חשיפות.');
+  if (st.finaleMin > 0 && st.finaleMin >= st.durationMin) w.push('הסוף הדרמטי ארוך כמו כל המשחק, אז כולם יראו את כולם כל הזמן.');
+  if (usesCircle(st) && zone && zone.length >= 3 && Math.PI * st.circleM ** 2 > 0.5 * areaM2(zone)) w.push('העיגול כמעט בגודל כל האזור, אז החשיפה כמעט לא תעזור לציידים.');
+  return w;
 }
 
 function saveSetting(key, value) {
@@ -645,18 +736,56 @@ function saveSetting(key, value) {
 }
 
 function buildHostSettings(box) {
+  // מצב משחק
+  const pw = document.createElement('div');
+  pw.className = 'field preset';
+  const pl = document.createElement('label');
+  pl.textContent = 'מצב משחק';
+  pl.htmlFor = 'st-preset';
+  const ps = document.createElement('select');
+  ps.id = 'st-preset';
+  for (const p of PRESETS) ps.append(new Option(p.name, p.id));
+  const own = new Option('מותאם אישית', 'own');
+  own.disabled = true;
+  ps.append(own);
+  ps.addEventListener('change', () => {
+    const p = PRESETS.find((x) => x.id === ps.value);
+    if (!p) return;
+    update(ref(db, `games/${S.code}/settings`), presetValues(p, settingsOf(S.game)))
+      .catch(() => { $('#lobby-err').textContent = 'לא הצלחתי לשמור. נסו שוב.'; });
+  });
+  const pd = document.createElement('p');
+  pd.className = 'hint';
+  pd.id = 'st-preset-desc';
+  pw.append(pl, ps, pd);
+  box.append(pw);
+
+  const adv = document.createElement('details');
+  adv.className = 'st-adv';
+  adv.id = 'st-adv';
+  const sum = document.createElement('summary');
+  sum.textContent = 'הגדרות מתקדמות';
+  adv.append(sum);
+  box.append(adv);
+
   for (const grp of SETTING_GROUPS) {
     const h = document.createElement('h3');
     h.className = 'st-group';
     h.textContent = grp.title;
-    box.append(h);
+    adv.append(h);
     for (const f of grp.fields) {
       const wrap = document.createElement('div');
       wrap.className = 'field';
       wrap.id = 'fw-' + f.key;
       const lab = document.createElement('label');
-      lab.textContent = f.label;
       lab.htmlFor = 'st-' + f.key;
+      const lt = document.createElement('span');
+      lt.textContent = f.label;
+      const mark = document.createElement('span');
+      mark.className = 'badge changed-mark';
+      mark.textContent = 'שונה מהרגיל';
+      mark.hidden = true;
+      lab.append(lt, ' ', mark);
       const row = document.createElement('div');
       row.className = 'st-row';
       const sel = document.createElement('select');
@@ -702,14 +831,27 @@ function buildHostSettings(box) {
         saveSetting(f.key, isNum(f) ? Number(sel.value) : sel.value);
       });
       wrap.append(lab, row);
-      box.append(wrap);
+      adv.append(wrap);
     }
+  }
+}
+
+function dlRows(dl, st, fields) {
+  dl.replaceChildren();
+  for (const f of fields) {
+    const dt = document.createElement('dt');
+    dt.textContent = f.label;
+    const dd = document.createElement('dd');
+    dd.textContent = valueText(f, st[f.key]);
+    if (changed(st, f.key)) { dt.className = dd.className = 'changed'; }
+    dl.append(dt, dd);
   }
 }
 
 function renderSettings(g, isHost, n) {
   const box = $('#l-settings');
   const st = settingsOf(g);
+  const preset = currentPreset(st);
 
   if (!S.settingsBuilt || box.dataset.host !== String(isHost)) {
     box.replaceChildren();
@@ -718,11 +860,30 @@ function renderSettings(g, isHost, n) {
     box.append(h);
     if (isHost) buildHostSettings(box);
     else {
+      const mode = document.createElement('p');
+      mode.className = 'st-mode';
+      mode.id = 'st-mode';
+      const chTitle = document.createElement('h3');
+      chTitle.className = 'st-group';
+      chTitle.id = 'st-changed-title';
+      chTitle.textContent = 'מה שונה מהמשחק הרגיל';
+      const ch = document.createElement('dl');
+      ch.className = 'st-list';
+      ch.id = 'st-changed';
+      const all = document.createElement('details');
+      all.className = 'st-adv';
+      const sum = document.createElement('summary');
+      sum.textContent = 'כל ההגדרות';
       const dl = document.createElement('dl');
       dl.className = 'st-list';
       dl.id = 'st-list';
-      box.append(dl);
+      all.append(sum, dl);
+      box.append(mode, chTitle, ch, all);
     }
+    const warn = document.createElement('ul');
+    warn.className = 'st-warn';
+    warn.id = 'st-warn';
+    box.append(warn);
     const hint = document.createElement('p');
     hint.className = 'hint';
     hint.id = 'st-hint';
@@ -731,10 +892,17 @@ function renderSettings(g, isHost, n) {
     S.settingsBuilt = true;
   }
 
+  const visible = FIELDS.filter((f) => !f.show || f.show(st));
   if (isHost) {
+    const ps = $('#st-preset');
+    if (document.activeElement !== ps) ps.value = preset ? preset.id : 'own';
+    $('#st-preset-desc').textContent = preset ? preset.desc
+      : 'שינית הגדרות בהגדרות המתקדמות. אפשר לבחור מצב משחק כדי לחזור להגדרות מוכנות.';
     for (const f of FIELDS) {
       const wrap = $('#fw-' + f.key);
       wrap.hidden = f.show ? !f.show(st) : false;
+      wrap.classList.toggle('changed', changed(st, f.key));
+      wrap.querySelector('.changed-mark').hidden = !changed(st, f.key);
       if (wrap.contains(document.activeElement)) continue; // לא משנים שדה שהמשתמש עובד עליו
       const sel = $('#st-' + f.key);
       const v = st[f.key];
@@ -747,17 +915,20 @@ function renderSettings(g, isHost, n) {
       }
     }
   } else {
-    const dl = $('#st-list');
-    dl.replaceChildren();
-    for (const f of FIELDS) {
-      if (f.show && !f.show(st)) continue;
-      const dt = document.createElement('dt');
-      dt.textContent = f.label;
-      const dd = document.createElement('dd');
-      dd.textContent = valueText(f, st[f.key]);
-      dl.append(dt, dd);
-    }
+    $('#st-mode').textContent = `מצב משחק: ${preset ? preset.name : 'מותאם אישית'}`;
+    const ch = visible.filter((f) => changed(st, f.key));
+    $('#st-changed-title').hidden = $('#st-changed').hidden = !ch.length;
+    dlRows($('#st-changed'), st, ch);
+    dlRows($('#st-list'), st, visible);
   }
+
+  const warns = settingWarnings(st, g ? normPts(g.zone) : []);
+  $('#st-warn').replaceChildren(...warns.map((t) => {
+    const li = document.createElement('li');
+    li.textContent = t;
+    return li;
+  }));
+  $('#st-warn').hidden = !warns.length;
 
   const k = seekerCount(n, st.seekers);
   const K = stageCount(st);
@@ -765,10 +936,8 @@ function renderSettings(g, isHost, n) {
     `${n >= 2 ? `${k === 1 ? 'יהיה צייד אחד' : `יהיו ${k} ציידים`}${st.seekers > k ? ` (ביקשת ${st.seekers}, אבל צריך שיישאר לפחות מתחבא אחד)` : ''}. ` : ''}` +
     `בסך הכול ${mins(st.hideMin + st.durationMin)}: ${mins(st.hideMin)} התחבאות ו-${mins(st.durationMin)} משחק. ` +
     `חשיפה כל ${st.revealEveryMin === 1 ? 'דקה' : mins(st.revealEveryMin)}${K ? `, והאזור יקטן ${K === 1 ? 'פעם אחת' : `${K} פעמים`}` : ''}.` +
-    (st.finaleMin > 0
-      ? (st.finaleMin >= st.durationMin
-        ? ' שימו לב: הסוף הדרמטי ארוך כמו כל המשחק, אז כולם יראו את כולם כל הזמן.'
-        : ` ${st.finaleMin === 1 ? 'בדקה האחרונה' : `ב-${st.finaleMin} הדקות האחרונות`} כולם יראו את כולם כל הזמן.`)
+    (st.finaleMin > 0 && st.finaleMin < st.durationMin
+      ? ` ${st.finaleMin === 1 ? 'בדקה האחרונה' : `ב-${st.finaleMin} הדקות האחרונות`} כולם יראו את כולם כל הזמן.`
       : '');
 }
 
@@ -839,6 +1008,8 @@ function leaveLocal(message) {
   clearTimeout(S.introT);
   S.ended = false;
   S.introDone = false;
+  S.next = null;
+  S.last = null; // האזור וההגדרות של הסיבוב הקודם נמחקים מהזיכרון
   document.body.classList.remove('in-game', 'in-end', 'out-zone');
   S.code = null;
   S.game = null;
@@ -911,6 +1082,8 @@ async function boot() {
   $('#g-mute').checked = sessionStorage.getItem('mute') === '1';
   $('#g-mute').addEventListener('change', () => sessionStorage.setItem('mute', $('#g-mute').checked ? '1' : '0'));
   $('#e-home').addEventListener('click', () => leaveLocal(null));
+  $('#e-again').addEventListener('click', againGame);
+  $('#e-next').addEventListener('click', joinNext);
 
   // חזרה לחיבור: בלובי מחזירים את עצמי לרשימה
   onValue(ref(db, '.info/connected'), (snap) => {

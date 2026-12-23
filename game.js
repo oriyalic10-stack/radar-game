@@ -8,8 +8,51 @@ const $ = (s) => document.querySelector(s);
 const SEEKER_EVERY = 4000;    // ציידים: שליחת מיקום לכל היותר כל 4 שניות
 const SEEKER_KEEPALIVE = 15000;
 const STALE = 60000;          // מעל דקה בלי עדכון = "לא מחובר"
-const BLINK = 12000;          // כמה זמן נקודה של חשיפה מהבהבת
+const BLINK = 16000;          // כמה זמן נקודה של חשיפה מהבהבת (קצת יותר מ-15 שניות, כדי שחשיפה ארוכה לא תהבהב לסירוגין)
 const toLL = (pts) => pts.map((p) => [p.lat, p.lng]);
+
+/* ---------- גיאומטריה קטנה ---------- */
+const M_LAT = 111320;
+function distM(a, b) {
+  const x = (b.lng - a.lng) * M_LAT * Math.cos((a.lat * Math.PI) / 180);
+  const y = (b.lat - a.lat) * M_LAT;
+  return Math.hypot(x, y);
+}
+function bearing(a, b) {
+  const x = (b.lng - a.lng) * Math.cos((a.lat * Math.PI) / 180);
+  const y = b.lat - a.lat;
+  return ((Math.atan2(x, y) * 180) / Math.PI + 360) % 360; // 0 = צפון, עם כיוון השעון
+}
+/** מרכז של עיגול שהמתחבא נמצא בתוכו, אבל לא באמצע. רק המרכז הזה נשלח, לא המיקום המדויק. */
+function fuzzCenter(p, r) {
+  const a = new Uint32Array(2);
+  crypto.getRandomValues(a);
+  const d = r * 0.7 * Math.sqrt(a[0] / 2 ** 32);
+  const ang = (a[1] / 2 ** 32) * 2 * Math.PI;
+  return {
+    lat: p.lat + (d * Math.cos(ang)) / M_LAT,
+    lng: p.lng + (d * Math.sin(ang)) / (M_LAT * Math.cos((p.lat * Math.PI) / 180)),
+  };
+}
+
+/** 40 שניות / דקה / 2 דקות / דקה ו-30 שניות */
+function secText(sec) {
+  const m = Math.floor(sec / 60), r = sec % 60;
+  const mt = m === 1 ? 'דקה' : `${m} דקות`;
+  if (!m) return `${r} שניות`;
+  return r ? `${mt} ו-${r} שניות` : mt;
+}
+
+function meEl() {
+  const w = document.createElement('div');
+  w.className = 'me-wrap';
+  const arrow = document.createElement('div');
+  arrow.className = 'me-arrow';
+  const dot = document.createElement('div');
+  dot.className = 'me-dot';
+  w.append(arrow, dot);
+  return w;
+}
 
 function seekerViewText(st) {
   if (st.seekerView === 'reveal') return 'את הציידים תראו על המפה רק בחשיפות.';
@@ -80,7 +123,13 @@ export class GameView {
     this.warnedReveal = null;
     this.warnedFinale = false;
     this.prevFinale = null;
-    this.seekerSnap = {};      // איפה הציידים היו בחשיפה האחרונה (למתחבאים, כשהם רואים ציידים רק בחשיפות)
+    this.seekerSnap = {};
+    this.fuzz = null;          // מרכז העיגול בחשיפה הנוכחית
+    this.lastRevealType = null;
+    this.heading = null;       // לאן אני הולך (מעלות), לפי ה-GPS
+    this.headFrom = null;
+    this.headAt = 0;
+    this.meEl = null;      // איפה הציידים היו בחשיפה האחרונה (למתחבאים, כשהם רואים ציידים רק בחשיפות)
     this.outSince = null;
     this.outDone = false;
     this.wake = null;
@@ -105,7 +154,7 @@ export class GameView {
 
     if (navigator.geolocation) {
       this.watch = navigator.geolocation.watchPosition(
-        (p) => this.onPos({ lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy, t: this.now() }),
+        (p) => this.onPos({ lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy, t: this.now(), heading: p.coords.heading, speed: p.coords.speed }),
         (e) => this.onPosError(e),
         { enableHighAccuracy: true, maximumAge: 3000, timeout: 20000 }
       );
@@ -158,19 +207,40 @@ export class GameView {
   /* ---------- מיקום ---------- */
   onPos(pos) {
     this.me = pos;
+    this.updateHeading(pos);
     const L = window.L;
     if (this.map) {
       if (!this.meMarker) {
+        this.meEl = meEl();
         this.meMarker = L.marker([pos.lat, pos.lng], {
-          icon: L.divIcon({ className: '', html: '<div class="me-dot"></div>', iconSize: [18, 18], iconAnchor: [9, 9] }),
+          icon: L.divIcon({ className: '', html: '', iconSize: [44, 44] }),
           interactive: false, keyboard: false, zIndexOffset: 1000,
         }).addTo(this.map);
+        this.meMarker.setIcon(L.divIcon({ className: '', html: this.meEl, iconSize: [44, 44], iconAnchor: [22, 22] }));
       } else this.meMarker.setLatLng([pos.lat, pos.lng]);
+      this.paintHeading();
     }
     $('#g-gps').hidden = true;
     this.checkBounds();
     if (this.myRole === 'seeker') this.sendMine(false);
     else if (this.hiderLive()) this.sendMine(false, { live: true });
+  }
+
+  /** כיוון ההליכה: מה-GPS אם הוא יודע, אחרת לפי שתי נקודות שרחוקות 5 מטר לפחות זו מזו */
+  updateHeading(pos) {
+    let h = null;
+    if (typeof pos.heading === 'number' && !Number.isNaN(pos.heading) && (pos.speed || 0) > 0.6) h = pos.heading;
+    else if (this.headFrom && distM(this.headFrom, pos) >= 5 && (pos.acc || 0) < 40) h = bearing(this.headFrom, pos);
+    if (h !== null) { this.heading = h; this.headAt = this.now(); this.headFrom = pos; }
+    if (!this.headFrom) this.headFrom = pos;
+  }
+
+  paintHeading() {
+    if (!this.meEl) return;
+    const has = this.heading !== null;
+    this.meEl.classList.toggle('has-dir', has);
+    this.meEl.classList.toggle('still', has && this.now() - this.headAt > 15000); // עומדים: החץ נשאר חלש
+    if (has) this.meEl.querySelector('.me-arrow').style.transform = `rotate(${Math.round(this.heading)}deg)`;
   }
 
   onPosError(e) {
@@ -195,7 +265,7 @@ export class GameView {
   }
 
   /** שולח את המיקום שלי. ציידים: כל כמה שניות. מתחבאים: רק בחשיפה, או כשהם נחשפים בגלל יציאה. */
-  sendMine(force, extra = {}) {
+  sendMine(force, extra = {}, at = null) {
     if (!this.me || this.ended || this.myRole === 'out') return;
     const now = this.now();
     if (!force) {
@@ -205,8 +275,38 @@ export class GameView {
     }
     this.lastSent = now;
     this.lastSentPos = { ...this.me };
-    const loc = { lat: this.me.lat, lng: this.me.lng, acc: Math.round(this.me.acc || 0), t: now, ...extra };
+    const p = at || this.me; // at = מרכז העיגול, כשחושפים עיגול ולא נקודה
+    const loc = { lat: p.lat, lng: p.lng, acc: at ? 0 : Math.round(this.me.acc || 0), t: now, ...extra };
     set(ref(this.db, `games/${this.code}/locs/${this.uid}`), loc).catch(() => {});
+  }
+
+  /** האם עכשיו חשיפה ארוכה, ומה סוג החשיפה (נקודה או עיגול) */
+  revealState(now) {
+    const tl = this.tl();
+    const ph = phaseAt(now, tl);
+    if (ph.phase !== 'playing' || ph.finale || ph.revealIdx < 1) return null;
+    const R = tl.hideEnd + ph.revealIdx * tl.revealMs;
+    const live = (this.st.revealLiveSec || 0) * 1000;
+    if (!live || now >= R + live) return null;
+    return { idx: ph.revealIdx, type: this.typeAt(now - R), left: R + live - now };
+  }
+
+  typeAt(elapsed) {
+    const st = this.st;
+    if (st.revealLiveSec > 0 && st.revealSplit && st.revealSplit !== 'none') {
+      const first = st.revealSplit === 'circleFirst' ? 'circle' : 'point';
+      return elapsed < st.splitSec * 1000 ? first : first === 'circle' ? 'point' : 'circle';
+    }
+    return st.revealType || 'point';
+  }
+
+  sendReveal(force, idx, type) {
+    if (type === 'circle') {
+      const r = this.st.circleM;
+      // אותו מרכז לכל החשיפה, אחרת אפשר לנחש את המיקום מהממוצע. מרכז חדש רק אם יצאתי מהעיגול.
+      if (!this.fuzz || this.fuzz.idx !== idx || distM(this.fuzz.c, this.me) > r * 0.9) this.fuzz = { idx, c: fuzzCenter(this.me, r) };
+      this.sendMine(force, { r }, this.fuzz.c);
+    } else this.sendMine(force);
   }
 
   heartbeat() {
@@ -238,11 +338,13 @@ export class GameView {
     if (ph.revealIdx > this.prevReveal) {
       this.prevReveal = ph.revealIdx;
       this.snapSeekers();
+      const type = this.typeAt(0);
+      const long = this.st.revealLiveSec > 0 ? ` החשיפה נמשכת ${secText(this.st.revealLiveSec)}.` : '';
       if (this.myRole === 'hider') {
-        this.sendMine(true);
-        this.banner('חשיפה! הציידים רואים עכשיו איפה אתם.');
+        if (this.me) { this.sendReveal(true, ph.revealIdx, type); this.lastRevealType = type; }
+        this.banner((type === 'circle' ? 'חשיפה! הציידים רואים עיגול שאתם נמצאים בתוכו.' : 'חשיפה! הציידים רואים עכשיו איפה אתם.') + long);
       } else {
-        this.banner('חשיפה! המיקומים של המתחבאים מופיעים על המפה.');
+        this.banner((type === 'circle' ? 'חשיפה! כל מתחבא נמצא איפשהו בתוך העיגול שלו.' : 'חשיפה! המיקומים של המתחבאים מופיעים על המפה.') + long);
       }
       buzz([200, 100, 200]);
       beep(990, 140, 2);
@@ -292,6 +394,17 @@ export class GameView {
     // גם כשה-GPS לא מדווח (עומדים במקום), צייד שולח סימן מיקום כל 15 שניות, כדי שלא ייראה "לא מחובר"
     if (this.myRole === 'seeker') this.sendMine(false);
     else if (this.hiderLive()) this.sendMine(false, { live: true });
+    else if (this.myRole === 'hider' && this.me) {
+      // חשיפה ארוכה: שולחים כל כמה שניות עד שהיא נגמרת
+      const rs = this.revealState(now);
+      if (rs) {
+        const switched = this.lastRevealType !== null && rs.type !== this.lastRevealType;
+        if (switched) this.banner(rs.type === 'circle' ? 'עכשיו הציידים רואים רק עיגול שאתם בתוכו.' : 'עכשיו הציידים רואים בדיוק איפה אתם!');
+        this.lastRevealType = rs.type;
+        this.sendReveal(switched, rs.idx, rs.type);
+      } else this.lastRevealType = null;
+    }
+    this.paintHeading();
     this.checkOutTimer(now);
     this.renderHud(ph, now);
     this.drawPeople();
@@ -418,6 +531,7 @@ export class GameView {
         // מתחבאים: רק המיקום מהחשיפה האחרונה (או "חי" בסוף הדרמטי, או כשנחשף בגלל יציאה)
         cls = loc.live ? 'hider live' : age < BLINK ? 'hider blink' : 'hider old';
         label = loc.live ? `${p.name} · ${finale ? 'בזמן אמת' : 'מחוץ לאזור'}` : `${p.name} · ${ago(age)}`;
+        if (loc.r && !loc.live) { cls += ' area'; label = `${p.name} · בערך כאן · ${ago(age)}`; }
       }
       const key = `${cls}|${label}|${p.photo ? 1 : 0}`;
       seen.add(uid);
@@ -431,13 +545,20 @@ export class GameView {
         this.people.set(uid, rec);
       }
       rec.marker.setLatLng([loc.lat, loc.lng]);
+      // חשיפת עיגול: העיגול מראה איפה המתחבא יכול להיות
+      const r = role === 'hider' && loc.r && !loc.live ? loc.r : 0;
+      if (r) {
+        const style = { radius: r, color: '#087f5b', weight: 2, fillColor: '#12b886', fillOpacity: age < BLINK ? 0.18 : 0.08, dashArray: age < BLINK ? null : '6 6', interactive: false };
+        if (!rec.circle) rec.circle = L.circle([loc.lat, loc.lng], style).addTo(this.map);
+        else { rec.circle.setLatLng([loc.lat, loc.lng]); rec.circle.setRadius(r); rec.circle.setStyle(style); }
+      } else if (rec.circle) { rec.circle.remove(); rec.circle = null; }
       if (rec.key !== key) {
         rec.key = key;
         rec.marker.setIcon(L.divIcon({ className: '', html: personEl({ ...p, label }, cls), iconSize: [44, 44], iconAnchor: [22, 22] }));
       }
     }
     for (const [uid, rec] of this.people) {
-      if (!seen.has(uid)) { rec.marker.remove(); this.people.delete(uid); }
+      if (!seen.has(uid)) { rec.marker.remove(); if (rec.circle) rec.circle.remove(); this.people.delete(uid); }
     }
   }
 
@@ -475,9 +596,13 @@ export class GameView {
         : `התחבאו! הציידים יוצאים כשהזמן נגמר. ${seekerViewText(this.st)}`;
     } else {
       $('#g-hide').hidden = true;
+      const rs = ph.finale ? null : this.revealState(now);
       if (ph.finale) {
         $('#g-label').textContent = 'כולם גלויים! סוף בעוד';
         $('#g-timer').textContent = fmt(ph.left);
+      } else if (rs) {
+        $('#g-label').textContent = rs.type === 'circle' ? 'חשיפה בעיגול! נגמרת בעוד' : 'חשיפה! נגמרת בעוד';
+        $('#g-timer').textContent = fmt(rs.left);
       } else if (ph.nextReveal) {
         $('#g-label').textContent = seeker ? 'חשיפה בעוד' : 'תיחשפו בעוד';
         $('#g-timer').textContent = fmt(ph.nextReveal - now);

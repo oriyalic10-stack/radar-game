@@ -26,6 +26,10 @@
           ".write": "auth != null && data.parent().child('hostUid').val() === auth.uid && data.parent().child('status').val() !== 'lobby' && !data.exists()",
           ".validate": "newData.isNumber() && newData.val() === now"
         },
+        "next": {
+          ".write": "auth != null && data.parent().child('hostUid').val() === auth.uid",
+          ".validate": "newData.isString() && newData.val().matches(/^[A-HJ-NP-Z2-9]{6}$/)"
+        },
         "locked": {
           ".write": "auth != null && data.parent().child('hostUid').val() === auth.uid",
           ".validate": "newData.isBoolean()"
@@ -58,6 +62,11 @@
           "caughtAction":   { ".validate": "newData.isString() && newData.val().matches(/^(seeker|out)$/)" },
           "warnSec":        { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 300" },
           "finaleMin":      { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 60" },
+          "revealType":     { ".validate": "newData.isString() && newData.val().matches(/^(point|circle)$/)" },
+          "circleM":        { ".validate": "newData.isNumber() && newData.val() >= 20 && newData.val() <= 1000" },
+          "revealLiveSec":  { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 600" },
+          "revealSplit":    { ".validate": "newData.isString() && newData.val().matches(/^(none|circleFirst|pointFirst)$/)" },
+          "splitSec":       { ".validate": "newData.isNumber() && newData.val() >= 5 && newData.val() <= 600" },
           "marginM":        { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 200" },
           "$other":         { ".validate": false }
         },
@@ -101,6 +110,7 @@
             "acc":  { ".validate": "newData.isNumber() && newData.val() >= 0" },
             "t":    { ".validate": "newData.isNumber()" },
             "live": { ".validate": "newData.isBoolean()" },
+            "r":    { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 1000" },
             "$other": { ".validate": false }
           }
         },
