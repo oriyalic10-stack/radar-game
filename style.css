@@ -594,3 +594,20 @@ body.in-game .a11y-panel { bottom: auto; top: calc(max(8px, env(safe-area-inset-
 #s-end[data-win="seekers"] .end-card { background: linear-gradient(160deg, #c92a2a, #a61e4d); }
 html.a11y-contrast .g-out { background: #a3001b; }
 html.a11y-contrast .pm-name { background: #fff; color: #000; border: 1.5px solid #000; }
+
+/* הוצאת שחקן, נעילה, צופים, סיום מוקדם */
+.kick {
+  border: 0; cursor: pointer; font: inherit; font-size: .8rem; font-weight: 600;
+  color: #b42318; background: #ffe6e3; border-radius: 99px; padding: 6px 12px; min-height: 34px;
+}
+.kick:focus-visible { outline: 3px solid var(--primary); outline-offset: 2px; }
+.lock-btn { align-self: flex-start; }
+.locked-note { color: #8a4b00; background: #fff4e0; border-radius: 12px; padding: 8px 12px; }
+.game[data-role="out"] .g-role { background: #495057; }
+#s-end[data-win="stopped"] .end-card { background: linear-gradient(160deg, #5b4bd6, #6246ea); }
+html.a11y-night .kick { background: #4a1f2a; color: #ffb3ab; }
+html.a11y-night .locked-note { background: #3a2a10; color: #ffd48a; }
+html.a11y-contrast .kick { background: #fff; color: #000; border: 1.5px solid #000; }
+html.a11y-contrast .locked-note { background: #fff; color: #000; border: 1.5px solid #000; }
+/* הכפתורים של המפה (זום) נשארים מתחת לחלוניות ולהודעות של המשחק */
+#g-map { isolation: isolate; }

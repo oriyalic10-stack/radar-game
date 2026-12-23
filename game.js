@@ -11,6 +11,12 @@ const STALE = 60000;          // מעל דקה בלי עדכון = "לא מחו�
 const BLINK = 12000;          // כמה זמן נקודה של חשיפה מהבהבת
 const toLL = (pts) => pts.map((p) => [p.lat, p.lng]);
 
+function seekerViewText(st) {
+  if (st.seekerView === 'reveal') return 'את הציידים תראו על המפה רק בחשיפות.';
+  if (st.seekerView === 'never') return st.finaleMin > 0 ? 'את הציידים לא תראו על המפה, חוץ מבסוף הדרמטי.' : 'את הציידים לא תראו על המפה.';
+  return 'את הציידים תראו על המפה כל הזמן.';
+}
+
 /* ---------- צלילים ורטט ---------- */
 let audio = null;
 function beep(freq = 880, ms = 160, times = 1) {
@@ -54,8 +60,8 @@ function personEl(p, cls) {
 }
 
 export class GameView {
-  constructor({ db, uid, code, now, settingsOf, onEnd, say }) {
-    Object.assign(this, { db, uid, code, now, settingsOf, onEnd, say });
+  constructor({ db, uid, code, now, settingsOf, onEnd, say, kick }) {
+    Object.assign(this, { db, uid, code, now, settingsOf, onEnd, say, kick });
     this._st = null;
     this.g = null;
     this.map = null;
@@ -71,6 +77,10 @@ export class GameView {
     this.prevReveal = null;
     this.prevStep = null;
     this.warnedShrink = -1;
+    this.warnedReveal = null;
+    this.warnedFinale = false;
+    this.prevFinale = null;
+    this.seekerSnap = {};      // איפה הציידים היו בחשיפה האחרונה (למתחבאים, כשהם רואים ציידים רק בחשיפות)
     this.outSince = null;
     this.outDone = false;
     this.wake = null;
@@ -133,6 +143,15 @@ export class GameView {
       this.outDone = false;
       this.sendMine(true);
     }
+    if (prevRole && prevRole !== this.myRole && this.myRole === 'out') {
+      // יצאתי מהמשחק: המיקום שלי נמחק, ואני רק צופה
+      this.outSince = null;
+      this.outDone = false;
+      remove(ref(this.db, `games/${this.code}/locs/${this.uid}`)).catch(() => {});
+      this.banner('יצאתם מהמשחק. אפשר להמשיך לצפות עד הסוף.');
+      buzz([300, 100, 300]);
+      beep(440, 200, 2);
+    }
     if (this.map) { this.drawPeople(); this.renderHud(); }
   }
 
@@ -151,7 +170,7 @@ export class GameView {
     $('#g-gps').hidden = true;
     this.checkBounds();
     if (this.myRole === 'seeker') this.sendMine(false);
-    else if (this.liveOut()) this.sendMine(false, { live: true });
+    else if (this.hiderLive()) this.sendMine(false, { live: true });
   }
 
   onPosError(e) {
@@ -166,9 +185,18 @@ export class GameView {
     return this.myRole === 'hider' && this.outDone && this.st.outAction === 'reveal' && this.outSince !== null;
   }
 
+  inFinale(now = this.now()) {
+    return phaseAt(now, this.tl()).finale;
+  }
+
+  /** מתחבא שהמיקום שלו נשלח כל הזמן: בסוף הדרמטי, או כשנחשף בגלל יציאה מהאזור */
+  hiderLive() {
+    return this.myRole === 'hider' && (this.liveOut() || this.inFinale());
+  }
+
   /** שולח את המיקום שלי. ציידים: כל כמה שניות. מתחבאים: רק בחשיפה, או כשהם נחשפים בגלל יציאה. */
   sendMine(force, extra = {}) {
-    if (!this.me || this.ended) return;
+    if (!this.me || this.ended || this.myRole === 'out') return;
     const now = this.now();
     if (!force) {
       const moved = !this.lastSentPos || Math.hypot(this.me.lat - this.lastSentPos.lat, (this.me.lng - this.lastSentPos.lng) * 0.85) > 0.00004;
@@ -202,13 +230,14 @@ export class GameView {
     const tl = this.tl();
     const ph = phaseAt(now, tl);
 
-    const res = outcome(this.g.players, now, tl);
+    const res = outcome(this.g.players, now, tl, this.g.endedAt);
     if (res) { this.finish(res); return; }
 
     // חשיפה
     if (this.prevReveal === null) this.prevReveal = ph.revealIdx;
     if (ph.revealIdx > this.prevReveal) {
       this.prevReveal = ph.revealIdx;
+      this.snapSeekers();
       if (this.myRole === 'hider') {
         this.sendMine(true);
         this.banner('חשיפה! הציידים רואים עכשיו איפה אתם.');
@@ -217,6 +246,32 @@ export class GameView {
       }
       buzz([200, 100, 200]);
       beep(990, 140, 2);
+    }
+
+    // אזהרה לפני חשיפה
+    const warnMs = (this.st.warnSec || 0) * 1000;
+    if (warnMs && ph.phase === 'playing' && ph.nextReveal && ph.nextReveal - now <= warnMs && this.warnedReveal !== ph.nextReveal) {
+      this.warnedReveal = ph.nextReveal;
+      const left = Math.round((ph.nextReveal - now) / 1000);
+      const when = left >= 55 ? 'בעוד דקה' : `בעוד ${left} שניות`;
+      this.banner(this.myRole === 'hider' ? `חשיפה ${when}! אם אתם רוצים לזוז, זה הזמן.` : `חשיפה ${when}.`);
+      buzz(120);
+      beep(740, 120, 1);
+    }
+
+    // הסוף הדרמטי: אזהרה דקה לפני, ואז כולם גלויים
+    if (ph.nextFinale && ph.nextFinale > this.tl().hideEnd && ph.nextFinale - now <= 60000 && !this.warnedFinale) {
+      this.warnedFinale = true;
+      this.banner('בעוד דקה מתחיל הסוף: כולם יראו את כולם עד סוף המשחק!');
+      buzz(150);
+    }
+    if (this.prevFinale === null) this.prevFinale = ph.finale;
+    if (ph.finale && !this.prevFinale) {
+      this.prevFinale = true;
+      this.banner('הסוף! מעכשיו כולם רואים את כולם, עד סוף המשחק.');
+      buzz([300, 100, 300, 100, 300]);
+      beep(880, 160, 3);
+      if (this.myRole === 'hider') this.sendMine(true, { live: true });
     }
 
     // אזהרה דקה לפני שהאזור קטן
@@ -234,7 +289,9 @@ export class GameView {
       this.checkBounds();
     }
 
-    if (this.myRole === 'hider' && this.liveOut()) this.sendMine(false, { live: true });
+    // גם כשה-GPS לא מדווח (עומדים במקום), צייד שולח סימן מיקום כל 15 שניות, כדי שלא ייראה "לא מחובר"
+    if (this.myRole === 'seeker') this.sendMine(false);
+    else if (this.hiderLive()) this.sendMine(false, { live: true });
     this.checkOutTimer(now);
     this.renderHud(ph, now);
     this.drawPeople();
@@ -265,7 +322,7 @@ export class GameView {
   }
 
   checkBounds() {
-    if (!this.me || this.ended || !this.g) return;
+    if (!this.me || this.ended || !this.g || this.myRole === 'out') return;
     const ph = phaseAt(this.now(), this.tl());
     const zone = this.zoneNow(ph.step);
     const acc = this.me.acc || 0;
@@ -283,13 +340,13 @@ export class GameView {
       $('#g-out').hidden = true;
       document.body.classList.remove('out-zone');
       this.banner('חזרתם לאזור.');
-      if (wasLive) this.sendMine(true, { live: false });
+      if (wasLive) this.sendMine(true, { live: this.inFinale() });
     }
   }
 
   checkOutTimer(now) {
     const box = $('#g-out');
-    if (this.outSince === null) { box.hidden = true; document.body.classList.remove('out-zone'); return; }
+    if (this.outSince === null || this.myRole === 'out') { box.hidden = true; document.body.classList.remove('out-zone'); return; }
     box.hidden = false;
     document.body.classList.add('out-zone');
     const leftMs = this.outSince + this.st.outSec * 1000 - now;
@@ -305,6 +362,7 @@ export class GameView {
     }
     if (leftMs > 0) {
       $('#g-out-text').textContent = this.st.outAction === 'seeker' ? 'אם לא תחזרו בזמן, תהפכו לציידים.'
+        : this.st.outAction === 'out' ? 'אם לא תחזרו בזמן, תצאו מהמשחק.'
         : this.st.outAction === 'reveal' ? 'אם לא תחזרו בזמן, הציידים יראו את המיקום שלכם כל הזמן.'
         : 'חזרו לאזור.';
       $('#g-out-timer').textContent = fmt(leftMs);
@@ -313,8 +371,8 @@ export class GameView {
     $('#g-out-timer').textContent = '';
     if (!this.outDone) {
       this.outDone = true;
-      if (this.st.outAction === 'seeker') {
-        update(ref(this.db, `games/${this.code}/players/${this.uid}`), { role: 'seeker', caughtAt: serverTimestamp(), how: 'out' }).catch(() => {});
+      if (this.st.outAction === 'seeker' || this.st.outAction === 'out') {
+        update(ref(this.db, `games/${this.code}/players/${this.uid}`), { role: this.st.outAction, caughtAt: serverTimestamp(), how: 'out' }).catch(() => {});
       } else if (this.st.outAction === 'reveal') {
         this.sendMine(true, { live: true });
         buzz([400, 200, 400]);
@@ -333,20 +391,33 @@ export class GameView {
     const players = this.g.players || {};
     const locs = this.g.locs || {};
     const seen = new Set();
+    const finale = this.inFinale(now);
+    // מה מתחבא רואה מהציידים: כל הזמן, רק מהחשיפה האחרונה, או כלום. בסוף הדרמטי רואים הכול.
+    const view = this.myRole === 'hider' && !finale ? this.st.seekerView : 'always';
     for (const [uid, p] of Object.entries(players)) {
       if (uid === this.uid) continue;
-      const loc = locs[uid];
-      if (!loc) continue;
       const role = p.role || 'hider';
+      if (role === 'out') continue;
+      let loc = locs[uid];
+      let snap = false;
+      if (role === 'seeker' && view !== 'always') {
+        if (view === 'never') continue;
+        loc = this.seekerSnap[uid];
+        snap = true;
+      }
+      if (!loc) continue;
       const age = now - loc.t;
       let cls, label = p.name;
-      if (role === 'seeker') {
+      if (role === 'seeker' && snap) {
+        cls = age < BLINK ? 'seeker blink' : 'seeker old';
+        label = `${p.name} · ${ago(age)}`;
+      } else if (role === 'seeker') {
         cls = age > STALE ? 'seeker stale' : 'seeker';
         if (age > STALE) label = `${p.name} · לא מחובר`;
       } else {
-        // מתחבאים: רק המיקום מהחשיפה האחרונה (או "חי" אם נחשף בגלל יציאה)
+        // מתחבאים: רק המיקום מהחשיפה האחרונה (או "חי" בסוף הדרמטי, או כשנחשף בגלל יציאה)
         cls = loc.live ? 'hider live' : age < BLINK ? 'hider blink' : 'hider old';
-        label = loc.live ? `${p.name} · מחוץ לאזור` : `${p.name} · ${ago(age)}`;
+        label = loc.live ? `${p.name} · ${finale ? 'בזמן אמת' : 'מחוץ לאזור'}` : `${p.name} · ${ago(age)}`;
       }
       const key = `${cls}|${label}|${p.photo ? 1 : 0}`;
       seen.add(uid);
@@ -370,12 +441,23 @@ export class GameView {
     }
   }
 
+  /** בחשיפה: שומרים איפה הציידים היו ברגע הזה (למתחבאים שרואים ציידים רק בחשיפות) */
+  snapSeekers() {
+    const players = this.g.players || {};
+    const locs = this.g.locs || {};
+    const snap = {};
+    for (const [uid, p] of Object.entries(players)) {
+      if (p.role === 'seeker' && locs[uid]) snap[uid] = { ...locs[uid], t: this.now() };
+    }
+    this.seekerSnap = snap;
+  }
+
   /* ---------- מה שמוצג על המסך ---------- */
   renderHud(ph = phaseAt(this.now(), this.tl()), now = this.now()) {
     const role = this.myRole;
-    const seeker = role === 'seeker';
+    const seeker = role === 'seeker' || role === 'out'; // צופה רואה כמו צייד
     $('#s-game').dataset.role = role;
-    $('#g-role').textContent = seeker ? 'צייד' : 'מתחבא';
+    $('#g-role').textContent = role === 'out' ? 'צופה' : seeker ? 'צייד' : 'מתחבא';
 
     const players = Object.values(this.g.players || {});
     const hiders = players.filter((p) => (p.role || 'hider') === 'hider').length;
@@ -390,10 +472,13 @@ export class GameView {
       $('#g-hide').hidden = false;
       $('#g-hide-text').textContent = seeker
         ? 'המתחבאים מתחבאים עכשיו. חכו כאן, ואתם כבר רואים את המפה.'
-        : 'התחבאו! הציידים יוצאים כשהזמן נגמר. את הציידים תראו על המפה כל הזמן.';
+        : `התחבאו! הציידים יוצאים כשהזמן נגמר. ${seekerViewText(this.st)}`;
     } else {
       $('#g-hide').hidden = true;
-      if (ph.nextReveal) {
+      if (ph.finale) {
+        $('#g-label').textContent = 'כולם גלויים! סוף בעוד';
+        $('#g-timer').textContent = fmt(ph.left);
+      } else if (ph.nextReveal) {
         $('#g-label').textContent = seeker ? 'חשיפה בעוד' : 'תיחשפו בעוד';
         $('#g-timer').textContent = fmt(ph.nextReveal - now);
       } else {
@@ -401,7 +486,8 @@ export class GameView {
         $('#g-timer').textContent = fmt(ph.left);
       }
     }
-    $('#g-caught').hidden = seeker;
+    $('#g-caught').hidden = role !== 'hider';
+    $('#g-stop').hidden = this.g.hostUid !== this.uid;
     this.renderSheet(now);
   }
 
@@ -416,8 +502,9 @@ export class GameView {
       name.className = 'pname';
       name.textContent = p.name + (p.uid === this.uid ? ' (אני)' : '');
       const role = document.createElement('span');
-      role.className = 'badge' + (p.role === 'seeker' ? ' hot' : '');
-      role.textContent = p.role === 'seeker' ? (p.how === 'caught' ? 'נתפס, עכשיו צייד' : p.how === 'out' ? 'יצא מהאזור, עכשיו צייד' : 'צייד') : 'מתחבא';
+      role.className = 'badge' + (p.role === 'seeker' || p.role === 'out' ? ' hot' : '');
+      role.textContent = p.role === 'out' ? (p.how === 'caught' ? 'נתפס, צופה' : 'יצא מהאזור, צופה')
+        : p.role === 'seeker' ? (p.how === 'caught' ? 'נתפס, עכשיו צייד' : p.how === 'out' ? 'יצא מהאזור, עכשיו צייד' : 'צייד') : 'מתחבא';
       li.append(name, role);
       const seen = p.seen || 0;
       if (now - seen > STALE && p.uid !== this.uid) {
@@ -425,6 +512,15 @@ export class GameView {
         off.className = 'badge';
         off.textContent = 'לא מחובר';
         li.append(off);
+      }
+      if (this.g.hostUid === this.uid && p.uid !== this.uid && this.kick) {
+        const b = document.createElement('button');
+        b.className = 'kick';
+        b.type = 'button';
+        b.textContent = 'הוצאה';
+        b.setAttribute('aria-label', `להוציא את ${p.name} מהמשחק`);
+        b.addEventListener('click', () => this.kick(p.uid, p.name));
+        li.append(b);
       }
       return li;
     }));
@@ -442,8 +538,9 @@ export class GameView {
   /* ---------- פעולות ---------- */
   async caught() {
     if (this.myRole !== 'hider') return;
-    if (!confirm('נגעו בכם? לחיצה על אישור הופכת אתכם לציידים.')) return;
-    await update(ref(this.db, `games/${this.code}/players/${this.uid}`), { role: 'seeker', caughtAt: serverTimestamp(), how: 'caught' });
+    const out = this.st.caughtAction === 'out';
+    if (!confirm(out ? 'נגעו בכם? לחיצה על אישור מוציאה אתכם מהמשחק, ותוכלו להמשיך לצפות.' : 'נגעו בכם? לחיצה על אישור הופכת אתכם לציידים.')) return;
+    await update(ref(this.db, `games/${this.code}/players/${this.uid}`), { role: out ? 'out' : 'seeker', caughtAt: serverTimestamp(), how: 'caught' });
   }
 
   centerMe() {

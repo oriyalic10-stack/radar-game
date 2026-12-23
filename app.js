@@ -34,6 +34,7 @@ const DEFAULTS = {
   seekers: 0,
   shrinkMode: 'center', shrinkEveryMin: 10, shrinkPct: 25, minPct: 10,
   outSec: 60, outAction: 'seeker', marginM: 20,
+  seekerView: 'always', caughtAction: 'seeker', warnSec: 30, finaleMin: 5,
 };
 
 /* ---------- מצב ---------- */
@@ -219,7 +220,9 @@ async function enter(code, quiet = false) {
   };
   if (!g) return fail('לא נמצא משחק עם הקוד הזה.');
   const mine = g.players && g.players[S.uid];
+  if (g.banned && g.banned[S.uid]) return fail('אי אפשר להצטרף למשחק הזה.');
   if (g.status !== 'lobby' && !mine) return fail('המשחק הזה כבר התחיל.');
+  if (g.locked && !mine && !(g.known && g.known[S.uid])) return fail('החדר נעול. מי שיצר את המשחק צריך לפתוח אותו כדי שתוכלו להצטרף.');
 
   S.code = code;
   sessionStorage.setItem('code', code);
@@ -229,6 +232,8 @@ async function enter(code, quiet = false) {
 }
 
 async function writeMe(wants = false) {
+  // קודם "רשומים בחדר" (זה מה שמאפשר לחזור לחדר נעול אחרי שהחיבור נפל), ואז הפרטים
+  await set(ref(db, `games/${S.code}/known/${S.uid}`), true);
   const p = { name: S.name, wants: !!wants, joinedAt: serverTimestamp() };
   if (S.photo) p.photo = S.photo;
   await set(meRef(), p);
@@ -255,6 +260,7 @@ function onGame(g) {
   if (!g) { leaveLocal('המשחק בוטל או הסתיים.'); return; }
   S.game = g;
   const me = g.players && g.players[S.uid];
+  if (g.banned && g.banned[S.uid]) { leaveLocal('מי שיצר את המשחק הוציא אותך מהמשחק.'); return; }
 
   if (g.status === 'lobby') {
     renderLobby(g, me);
@@ -277,7 +283,7 @@ function onGame(g) {
   if (!S.view) {
     S.view = new GameView({
       db, uid: S.uid, code: S.code, now: serverNow, settingsOf,
-      onEnd: showEnd, say,
+      onEnd: showEnd, say, kick: kickPlayer,
     });
     // מסך התפקיד מוצג רק בהתחלה, לא אחרי רענון באמצע המשחק
     const fresh = serverNow() - g.startedAt < 30000 && !sessionStorage.getItem('intro-' + S.code);
@@ -313,13 +319,14 @@ function showEnd(result, g) {
   const st = settingsOf(g);
   const seekersWin = result === 'seekers';
   $('#s-end').dataset.win = result;
-  $('#e-title').textContent = seekersWin ? 'הציידים ניצחו!' : 'המתחבאים ניצחו!';
-  $('#e-sub').textContent = seekersWin ? 'כל המתחבאים נתפסו.' : `עברו ${mins(st.durationMin)} ולא תפסו את כולם.`;
+  $('#e-title').textContent = result === 'stopped' ? 'המשחק הסתיים' : seekersWin ? 'הציידים ניצחו!' : 'המתחבאים ניצחו!';
+  $('#e-sub').textContent = result === 'stopped' ? 'מי שיצר את המשחק סיים אותו לפני הזמן.'
+    : seekersWin ? 'כל המתחבאים נתפסו.' : `עברו ${mins(st.durationMin)} ולא תפסו את כולם.`;
 
   const start = timeline(g.startedAt, st).hideEnd;
   const rows = Object.entries(g.players || {}).map(([uid, p]) => ({ uid, ...p }));
   const minute = (t) => Math.max(0, Math.round((t - start) / 60000));
-  const order = (p) => (p.role === 'hider' ? -1 : p.caughtAt ? p.caughtAt : Infinity);
+  const order = (p) => ((p.role || 'hider') === 'hider' ? -1 : p.caughtAt ? p.caughtAt : Infinity);
   rows.sort((a, b) => order(b) - order(a));
   $('#e-list').replaceChildren(...rows.map((p) => {
     const li = document.createElement('li');
@@ -327,8 +334,8 @@ function showEnd(result, g) {
     name.className = 'pname';
     name.textContent = p.name + (p.uid === S.uid ? ' (אני)' : '');
     const b = document.createElement('span');
-    b.className = 'badge' + (p.role === 'hider' ? '' : ' hot');
-    b.textContent = p.role === 'hider' ? 'לא נתפס!'
+    b.className = 'badge' + ((p.role || 'hider') === 'hider' ? '' : ' hot');
+    b.textContent = (p.role || 'hider') === 'hider' ? (result === 'stopped' ? 'לא נתפס' : 'לא נתפס!')
       : p.how === 'caught' ? `נתפס בדקה ${minute(p.caughtAt)}`
       : p.how === 'out' ? `יצא מהאזור בדקה ${minute(p.caughtAt)}`
       : 'צייד מההתחלה';
@@ -373,8 +380,17 @@ function renderLobby(g, me) {
     li.append(avatar(p), name);
     if (p.uid === g.hostUid) li.append(badge('יצר את המשחק'));
     if (p.wants) li.append(badge('רוצה להיות צייד', true));
+    if (isHost && p.uid !== S.uid) li.append(kickButton(p));
     return li;
   }));
+
+  $('#lock').hidden = !isHost;
+  $('#lock').textContent = g.locked ? 'פתיחת החדר' : 'נעילת החדר';
+  $('#lock').setAttribute('aria-pressed', String(!!g.locked));
+  $('#l-locked').hidden = !g.locked;
+  $('#l-locked').textContent = isHost
+    ? 'החדר נעול: שחקנים חדשים לא יכולים להצטרף. מי שכבר בפנים יכול לחזור אם החיבור שלו נפל.'
+    : 'החדר נעול: שחקנים חדשים לא יכולים להצטרף.';
 
   renderSettings(g, isHost, players.length);
 
@@ -532,6 +548,48 @@ async function saveZone() {
   }
 }
 
+/* ---------- הוצאת שחקן ונעילת החדר (רק מי שיצר את המשחק) ---------- */
+function kickButton(p) {
+  const b = document.createElement('button');
+  b.className = 'kick';
+  b.type = 'button';
+  b.textContent = 'הוצאה';
+  b.setAttribute('aria-label', `להוציא את ${p.name} מהמשחק`);
+  b.addEventListener('click', () => kickPlayer(p.uid, p.name));
+  return b;
+}
+
+async function kickPlayer(uid, name) {
+  if (!S.game || S.game.hostUid !== S.uid || uid === S.uid) return;
+  if (!confirm(`להוציא את ${name} מהמשחק? הוא לא יוכל להצטרף שוב למשחק הזה.`)) return;
+  try {
+    await update(gameRef(S.code), {
+      [`banned/${uid}`]: true,
+      [`known/${uid}`]: null,
+      [`players/${uid}`]: null,
+      [`locs/${uid}`]: null,
+    });
+    say(`${name} הוצא מהמשחק`);
+  } catch (e) {
+    console.error(e);
+    const t = 'לא הצלחתי להוציא את השחקן. נסו שוב.';
+    if (S.view) S.view.banner(t); else $('#lobby-err').textContent = t;
+  }
+}
+
+async function toggleLock() {
+  if (!S.game || S.game.hostUid !== S.uid) return;
+  await set(ref(db, `games/${S.code}/locked`), !S.game.locked)
+    .catch(() => { $('#lobby-err').textContent = 'לא הצלחתי לשנות. נסו שוב.'; });
+}
+
+async function stopGame() {
+  if (!S.game || S.game.hostUid !== S.uid || S.game.status === 'lobby') return;
+  if (!confirm('לסיים את המשחק עכשיו, לכל השחקנים?')) return;
+  await set(ref(db, `games/${S.code}/endedAt`), serverTimestamp())
+    .catch(() => S.view && S.view.banner('לא הצלחתי לסיים. נסו שוב.'));
+}
+
 function badge(text, hot = false) {
   const b = document.createElement('span');
   b.className = 'badge' + (hot ? ' hot' : '');
@@ -548,8 +606,14 @@ const SETTING_GROUPS = [
     { key: 'hideMin', label: 'זמן התחבאות', opts: [3, 5, 10], unit: 'דקות', custom: [1, 30] },
     { key: 'revealEveryMin', label: 'המתחבאים נחשפים כל', opts: [3, 5, 10], unit: 'דקות', custom: [1, 30] },
   ] },
-  { title: 'ציידים', fields: [
+  { title: 'ציידים ומתחבאים', fields: [
     { key: 'seekers', label: 'מספר ציידים בהתחלה', opts: [[0, 'אוטומטי (1 לכל 5 שחקנים)'], 1, 2, 3], unit: 'ציידים', custom: [1, 50] },
+    { key: 'seekerView', label: 'המתחבאים רואים את הציידים', opts: [['always', 'כל הזמן'], ['reveal', 'רק בחשיפות'], ['never', 'אף פעם']] },
+    { key: 'caughtAction', label: 'מי שנתפס', opts: [['seeker', 'הופך לצייד'], ['out', 'יוצא מהמשחק וצופה']] },
+  ] },
+  { title: 'חשיפות וסוף המשחק', fields: [
+    { key: 'warnSec', label: 'אזהרה לפני חשיפה', opts: [[0, 'בלי אזהרה'], [15, '15 שניות לפני'], [30, '30 שניות לפני'], [60, 'דקה לפני']], unit: 'שניות לפני', custom: [5, 300] },
+    { key: 'finaleMin', label: 'סוף דרמטי: בדקות האחרונות כולם רואים את כולם כל הזמן', opts: [[0, 'בלי סוף דרמטי'], [3, '3 דקות אחרונות'], [5, '5 דקות אחרונות'], [10, '10 דקות אחרונות']], unit: 'דקות אחרונות', custom: [1, 60] },
   ] },
   { title: 'הצטמצמות האזור', fields: [
     { key: 'shrinkMode', label: 'איך האזור מצטמצם', opts: [['center', 'לכיוון המרכז'], ['point', 'לכיוון נקודה שמסמנים'], ['final', 'לאזור סופי שמסמנים'], ['none', 'בלי הצטמצמות']] },
@@ -559,17 +623,20 @@ const SETTING_GROUPS = [
   ] },
   { title: 'יציאה מהגבולות', fields: [
     { key: 'outSec', label: 'זמן לחזור לאזור', opts: [[30, '30 שניות'], [60, 'דקה'], [120, '2 דקות']], unit: 'שניות', custom: [10, 600] },
-    { key: 'outAction', label: 'מי שלא חזר בזמן', opts: [['seeker', 'הופך לצייד'], ['reveal', 'המיקום שלו נחשף לציידים'], ['warn', 'רק אזהרה']] },
+    { key: 'outAction', label: 'מי שלא חזר בזמן', opts: [['seeker', 'הופך לצייד'], ['out', 'יוצא מהמשחק וצופה'], ['reveal', 'המיקום שלו נחשף לציידים'], ['warn', 'רק אזהרה']] },
     { key: 'marginM', label: 'מרווח מעבר לקו (בגלל סטייה של ה-GPS)', opts: [[0, 'בלי מרווח'], [20, '20 מטר'], [40, '40 מטר']], unit: 'מטר', custom: [0, 200] },
   ] },
 ];
 const FIELDS = SETTING_GROUPS.flatMap((g) => g.fields);
-const optList = (f) => f.opts.map((o) => (Array.isArray(o) ? o : [o, `${o} ${f.unit}`]));
+const optList = (f) => f.opts.map((o) => (Array.isArray(o) ? o : [o, o === 1 && ONE[f.unit] ? ONE[f.unit] : `${o} ${f.unit}`]));
 const isNum = (f) => typeof DEFAULTS[f.key] === 'number';
 
+const ONE = { 'דקות': 'דקה אחת', 'ציידים': 'צייד אחד', 'דקות אחרונות': 'הדקה האחרונה', 'שניות': 'שנייה אחת', 'מטר': 'מטר אחד' };
 function valueText(f, v) {
   const hit = optList(f).find(([x]) => String(x) === String(v));
-  return hit ? hit[1] : `${v} ${f.unit || ''}`.trim();
+  if (hit) return hit[1];
+  if (Number(v) === 1 && ONE[f.unit]) return ONE[f.unit];
+  return `${v} ${f.unit || ''}`.trim();
 }
 
 function saveSetting(key, value) {
@@ -697,7 +764,12 @@ function renderSettings(g, isHost, n) {
   $('#st-hint').textContent =
     `${n >= 2 ? `${k === 1 ? 'יהיה צייד אחד' : `יהיו ${k} ציידים`}${st.seekers > k ? ` (ביקשת ${st.seekers}, אבל צריך שיישאר לפחות מתחבא אחד)` : ''}. ` : ''}` +
     `בסך הכול ${mins(st.hideMin + st.durationMin)}: ${mins(st.hideMin)} התחבאות ו-${mins(st.durationMin)} משחק. ` +
-    `חשיפה כל ${st.revealEveryMin === 1 ? 'דקה' : mins(st.revealEveryMin)}${K ? `, והאזור יקטן ${K === 1 ? 'פעם אחת' : `${K} פעמים`}` : ''}.`;
+    `חשיפה כל ${st.revealEveryMin === 1 ? 'דקה' : mins(st.revealEveryMin)}${K ? `, והאזור יקטן ${K === 1 ? 'פעם אחת' : `${K} פעמים`}` : ''}.` +
+    (st.finaleMin > 0
+      ? (st.finaleMin >= st.durationMin
+        ? ' שימו לב: הסוף הדרמטי ארוך כמו כל המשחק, אז כולם יראו את כולם כל הזמן.'
+        : ` ${st.finaleMin === 1 ? 'בדקה האחרונה' : `ב-${st.finaleMin} הדקות האחרונות`} כולם יראו את כולם כל הזמן.`)
+      : '');
 }
 
 async function startGame() {
@@ -724,10 +796,17 @@ function renderRole(role, st = DEFAULTS) {
   el.textContent = seeker ? 'צייד' : 'מתחבא';
   el.className = 'role';
   $('#s-role').dataset.role = seeker ? 'seeker' : 'hider';
+  const every = st.revealEveryMin === 1 ? 'דקה' : mins(st.revealEveryMin);
   $('#r-desc').textContent = seeker
-    ? `חכו ${mins(st.hideMin)} עד שהמתחבאים יתחבאו. אחרי זה תראו אותם על המפה כל ${st.revealEveryMin === 1 ? 'דקה' : mins(st.revealEveryMin)}.`
-    : `יש לכם ${mins(st.hideMin)} להתחבא. את הציידים תראו על המפה כל הזמן.`;
+    ? `חכו ${mins(st.hideMin)} עד שהמתחבאים יתחבאו. אחרי זה תראו אותם על המפה כל ${every}.`
+    : `יש לכם ${mins(st.hideMin)} להתחבא. ${seekerViewText(st)}`;
   say(seeker ? 'התפקיד שלך: צייד' : 'התפקיד שלך: מתחבא');
+}
+
+function seekerViewText(st) {
+  if (st.seekerView === 'reveal') return 'את הציידים תראו על המפה רק בחשיפות.';
+  if (st.seekerView === 'never') return st.finaleMin > 0 ? 'את הציידים לא תראו על המפה, חוץ מבסוף הדרמטי.' : 'את הציידים לא תראו על המפה.';
+  return 'את הציידים תראו על המפה כל הזמן.';
 }
 
 /* ---------- יציאה ---------- */
@@ -779,6 +858,8 @@ async function boot() {
     update(meRef(), { wants: $('#wants').checked }).catch(() => {});
   });
   $('#share').addEventListener('click', share);
+  $('#lock').addEventListener('click', toggleLock);
+  $('#g-stop').addEventListener('click', stopGame);
   $('#start').addEventListener('click', () => {
     $('#start').disabled = true;
     startGame().catch((e) => {
